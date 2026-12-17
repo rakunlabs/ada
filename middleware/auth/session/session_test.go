@@ -128,6 +128,24 @@ func TestRequireRedirectsWithRedirectPath(t *testing.T) {
 	}
 }
 
+func TestRequireRedirectPathKeepsEncodedSlash(t *testing.T) {
+	s, _ := newSession(t, nil)
+
+	rec := httptest.NewRecorder()
+	h := s.Require()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("handler should not run")
+	}))
+
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/groups/team%2Fa", nil))
+
+	// /groups/team%2Fa and /groups/team/a are different routes; the user
+	// must come back to the one they asked for.
+	loc := rec.Header().Get("Location")
+	if !strings.Contains(loc, "redirect_path=%2Fgroups%2Fteam%252Fa") {
+		t.Errorf("location = %q", loc)
+	}
+}
+
 func TestRequireRejectFn(t *testing.T) {
 	s, iss := newSession(t, func(s *session.Session) {
 		s.RejectFn = func(id *identity.Identity) bool { return id.Subject == "pending" }

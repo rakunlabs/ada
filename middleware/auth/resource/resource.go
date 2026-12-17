@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/rakunlabs/ada/middleware/auth/internal/reqpath"
 	"github.com/rakunlabs/ada/middleware/auth/proxy"
 )
 
@@ -233,7 +234,7 @@ func (s *Server) Paths() []string {
 // ResourceID returns the resource identifier for the request. With
 // Subresources it is the identifier of the sub-endpoint the request is for.
 func (s *Server) ResourceID(r *http.Request) string {
-	return s.resourceFor(r, s.subpath(r.URL.Path))
+	return s.resourceFor(r, s.subpath(reqpath.Of(r)))
 }
 
 // Covers reports whether r is a request for the protected resource: its
@@ -250,7 +251,7 @@ func (s *Server) Covers(r *http.Request) bool {
 		return true
 	}
 
-	p := r.URL.Path
+	p := reqpath.Of(r)
 
 	return p == base || strings.HasPrefix(p, base+"/")
 }
@@ -300,12 +301,12 @@ func (s *Server) MetadataURL(r *http.Request) string {
 		return ""
 	}
 
-	return origin + WellKnownPath + s.path + s.subpath(r.URL.Path)
+	return origin + WellKnownPath + s.path + s.subpath(reqpath.Of(r))
 }
 
 // Metadata returns the document for the request.
 func (s *Server) Metadata(r *http.Request) Metadata {
-	return s.metadata(r, s.subpath(r.URL.Path))
+	return s.metadata(r, s.subpath(reqpath.Of(r)))
 }
 
 func (s *Server) metadata(r *http.Request, sub string) Metadata {
@@ -333,7 +334,7 @@ func (s *Server) metadata(r *http.Request, sub string) Metadata {
 // server guards resources it has never heard of.
 func (s *Server) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		suffix := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, WellKnownPath), "/")
+		suffix := strings.TrimSuffix(strings.TrimPrefix(reqpath.Of(r), WellKnownPath), "/")
 
 		sub := ""
 		if suffix != s.path {

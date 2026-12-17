@@ -189,6 +189,32 @@ func TestRulesFor(t *testing.T) {
 	}
 }
 
+// An encoded slash is part of its segment to ada.Mux: /users/a%2Fb runs
+// /users/{id} with id "a/b". Rules must see the same path, or "/users/*"
+// would miss it and "/api/public/**" would wave /api/public%2Fx through to a
+// route that is not public.
+func TestRulesEncodedSlash(t *testing.T) {
+	rs := authz.Rules{
+		Default: authz.Public,
+		Rules: []authz.Rule{
+			{Name: "public", Paths: []string{"/api/public/**"}, Public: true},
+			{Name: "users", Paths: []string{"/users/*"}, Roles: []string{"admin"}},
+			{Name: "api", Paths: []string{"/api/*"}, Roles: []string{"admin"}},
+		},
+	}
+
+	for _, target := range []string{"/users/a%2Fb", "/users/a%2fb", "/api/public%2Fx"} {
+		if rs.Allow(httptest.NewRequest(http.MethodGet, target, nil), nil) {
+			t.Errorf("%s allowed anonymously", target)
+		}
+	}
+
+	// A real slash is still a separator.
+	if !rs.Allow(httptest.NewRequest(http.MethodGet, "/api/public/x", nil), nil) {
+		t.Error("/api/public/x should be public")
+	}
+}
+
 func TestRulesDefaultOverride(t *testing.T) {
 	rs := rules()
 	rs.Default = authz.Public

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rakunlabs/ada/middleware/auth/cookie"
+	"github.com/rakunlabs/ada/middleware/auth/internal/reqpath"
 	"github.com/rakunlabs/ada/middleware/auth/proxy"
 )
 
@@ -200,7 +201,7 @@ func (s *Strategy) takeFlowCookie(w http.ResponseWriter, r *http.Request) (FlowD
 		return FlowData{}, ErrFlowInvalid
 	}
 	u, err := url.Parse(callback)
-	if err != nil || r.URL.Path != u.Path {
+	if err != nil || reqpath.Of(r) != u.Path {
 		return FlowData{}, ErrFlowInvalid
 	}
 	return flow, nil

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/rakunlabs/ada/middleware/auth/identity"
+	"github.com/rakunlabs/ada/middleware/auth/internal/reqpath"
 )
 
 // Rule binds a set of requests to the roles and scopes needed to make them.
@@ -24,7 +25,10 @@ type Rule struct {
 	// Empty, or a single "*", means any method.
 	Methods []string `cfg:"methods"`
 
-	// Paths are glob patterns (see Match) matched against the request path.
+	// Paths are glob patterns (see Match) matched against the request path
+	// as ada.Mux routes it: decoded, except that an encoded slash stays
+	// "%2F" inside its segment. "/users/*" therefore covers /users/a%2Fb,
+	// which the router serves as /users/{id} with id "a/b".
 	// A rule with no paths matches nothing — an empty selector that matched
 	// everything would be a footgun aimed squarely at whoever forgot to fill
 	// it in.
@@ -67,7 +71,7 @@ func (r Rule) Matches(req *http.Request) bool {
 		return false
 	}
 
-	return MatchAny(r.Paths, req.URL.Path)
+	return MatchAny(r.Paths, reqpath.Of(req))
 }
 
 func (r Rule) matchHost(host string) bool {

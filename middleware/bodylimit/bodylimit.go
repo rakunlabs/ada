@@ -16,7 +16,7 @@
 //
 //	server.Use(bodylimit.Middleware(1<<20, bodylimit.WithSkipper(
 //	    func(r *http.Request) bool {
-//	        return strings.HasPrefix(r.URL.Path, "/upload/")
+//	        return strings.HasPrefix(ada.RoutingPath(r), "/upload/")
 //	    },
 //	)))
 package bodylimit

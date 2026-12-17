@@ -210,10 +210,16 @@ going to change — but it moves normalization into your handlers.
 - Clean and confine any captured value before using it as a filesystem path.
   Prefer `os.OpenRoot`/`fs.FS` or the [`handler/folder`](./handler/folder)
   handler over `filepath.Join` on raw input.
-- `%2F` in a request decodes to a real separator, so a single-segment `{name}`
-  param can never capture a slash: `GET /users/a%2Fb` is matched as
-  `/users/a/b` and 404s. Carry such identifiers in a query parameter, the body,
-  or a slash-free encoding.
+- **Changed:** `%2F` now stays inside its segment, as in `net/http.ServeMux`.
+  `GET /users/a%2Fb` runs `/users/{id}` with `id == "a/b"`; it used to be
+  matched as `/users/a/b` and 404. A single-segment `{name}` param can
+  therefore contain `/` (and `..%2F..` gives `../..`). Code that put such a
+  value into `filepath.Join`, trusting it to be one path element, must now
+  check it with `filepath.IsLocal` or look the ID up before touching the
+  filesystem.
+- Middleware that decides by path must use `ada.RoutingPath(r)`, not
+  `r.URL.Path`; the latter reads `/users/a/b` for the request above. The
+  `authz` rules, `resource.Covers` and the OAuth2 callback check do this.
 
 See [Path handling and captured values](./routing#path-handling) for details and
 a safe file-serving pattern.

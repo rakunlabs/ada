@@ -23,7 +23,8 @@ const MethodQuery = "QUERY"
 // request. Use a Slot or a Pipeline for middlewares that need to change on a
 // running server.
 //
-// Path handling: Mux matches on the decoded r.URL.Path as received. Unlike
+// Path handling: Mux matches on the decoded r.URL.Path as received, except
+// that an encoded slash stays inside its segment (see routingPath). Unlike
 // net/http.ServeMux it does NOT apply path.Clean and does NOT redirect to a
 // canonical form. Two consequences are security-relevant:
 //
@@ -33,8 +34,9 @@ const MethodQuery = "QUERY"
 //     before matching). A greedy capture MUST be cleaned and confined before
 //     being used as a filesystem path — prefer os.OpenRoot or an fs.FS over
 //     filepath.Join on raw input.
-//   - "%2F" decodes to a real separator, so a {name} param can never capture a
-//     slash: GET /users/a%2Fb is matched as /users/a/b.
+//   - "%2F" is not a separator: as in net/http.ServeMux, GET /users/a%2Fb
+//     matches /users/{id} with id "a/b". A greedy capture decodes it, so
+//     "/static/..%2f..%2fetc/passwd" still gives "../../etc/passwd".
 type Mux struct {
 	// routes is shared by pointer with every Group derived from this Mux, so
 	// a group's registrations land in the same tree. It is safe to mutate

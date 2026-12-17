@@ -2,6 +2,7 @@ package ada
 
 import (
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 )
@@ -116,21 +117,30 @@ func (m *Mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	var res matchResult
 
+	// RawPath is empty unless the client escaped something Go would write
+	// differently, so the common request skips routingPath entirely.
+	urlPath, rawPath := r.URL.Path, ""
+	if r.URL.RawPath != "" {
+		urlPath, rawPath = routingPath(r.URL)
+	}
+
 	// r.Method is used as received. Methods are case-sensitive (RFC 9110
 	// §9.1) and net/http does not uppercase them, so "get" is a distinct
 	// method and answers 405 on a GET route. Route selection resolves the
 	// method itself, so a node that matches the path but not the method
 	// does not end the search.
-	m.matchMethod(root, r.Method, r.URL.Path, &res)
+	m.matchMethod(root, r.Method, urlPath, &res)
 
 	entry := res.entry
 	if entry == nil {
-		m.dispatchNoHandler(w, r, root, matchErrorScope(root, r.URL.Path))
+		m.dispatchNoHandler(w, r, root, urlPath, matchErrorScope(root, urlPath))
 
 		return
 	}
 
-	bindPathValues(r, &res, entry)
+	if entry.params != nil || res.node.Possible {
+		bindPathValues(r, urlPath, rawPath, &res, entry)
+	}
 
 	// Set the route pattern (used by telemetry/log middleware) and
 	// dispatch. Assigning here instead of in a per-handler wrapper
@@ -474,13 +484,13 @@ func (m *Mux) matchMethod(root *node, method, urlPath string, res *matchResult) 
 // responses that most need them.
 // scope is the deepest Group prefix the request walked through; nil means the
 // serving Mux handles the error.
-func (m *Mux) dispatchNoHandler(w http.ResponseWriter, r *http.Request, root *node, scope *Mux) {
+func (m *Mux) dispatchNoHandler(w http.ResponseWriter, r *http.Request, root *node, urlPath string, scope *Mux) {
 	// Route selection is method-aware, so getting here means no node that
 	// matches the path can serve the method. Which of the two answers is
 	// owed depends on whether any node matches the path at all, and the
 	// Allow header is the union over every one of them — a second,
 	// exhaustive walk the successful path never pays for.
-	allowed := pathAllow(root, r.URL.Path)
+	allowed := pathAllow(root, urlPath)
 
 	// Auto-OPTIONS: respond 204 with an Allow header listing the available
 	// methods. Each node's portion is precomputed at registration; the
@@ -652,7 +662,18 @@ func mergeAllow(allows []string) string {
 // even when the winning node was reached through the greedy fallback, i.e. via
 // a prefix the walk had already rewound past — recording them during the walk
 // silently lost those bindings.
-func bindPathValues(r *http.Request, res *matchResult, entry *methodEntry) {
+//
+// urlPath is the path the walk matched on. rawPath, when set, is the escaped
+// path (see routingPath): its segments line up with the matched ones, so
+// values are read from it by segment index and each is unescaped on its own.
+// A single-segment capture then keeps an encoded slash as part of its value
+// and a greedy capture comes out exactly as r.URL.Path would have it.
+func bindPathValues(r *http.Request, urlPath, rawPath string, res *matchResult, entry *methodEntry) {
+	escaped := rawPath != ""
+	if escaped {
+		urlPath = rawPath
+	}
+
 	params := entry.params
 	greedy := res.node.Possible
 
@@ -660,15 +681,20 @@ func bindPathValues(r *http.Request, res *matchResult, entry *methodEntry) {
 		return
 	}
 
-	urlPath := r.URL.Path
-
 	if greedy {
 		// Reconstruct the joined value from the original path string rather
 		// than allocating via strings.Join. wildcardOffset always sits at a
 		// segment start — never on a '/' — because trailingWildcardCanStart
 		// rejects a remainder beginning with '/', so no separator stripping
 		// is needed here.
-		value := urlPath[res.wildcardOffset:]
+		var value string
+		if escaped {
+			// wildcardOffset is an offset into the matched path; the
+			// segment index is what carries over to the raw one.
+			value = unescapeCapture(urlPath[segmentOffset(urlPath, res.wildcardIndex):])
+		} else {
+			value = urlPath[res.wildcardOffset:]
+		}
 
 		// Insert guarantees exactly one paramInfo at this index: "*" for
 		// bare `*` routes and the user-supplied identifier for `{name...}`
@@ -730,7 +756,12 @@ func bindPathValues(r *http.Request, res *matchResult, entry *methodEntry) {
 		// stop at the first match so future hooks registering aliases still
 		// work.
 		for next < len(params) && params[next].Index == index {
-			r.SetPathValue(params[next].Name, urlPath[pos:end])
+			value := urlPath[pos:end]
+			if escaped {
+				value = unescapeCapture(value)
+			}
+
+			r.SetPathValue(params[next].Name, value)
 			next++
 		}
 
@@ -740,4 +771,135 @@ func bindPathValues(r *http.Request, res *matchResult, entry *methodEntry) {
 
 		pos = end + 1
 	}
+}
+
+// RoutingPath returns the path Mux matches r on: the decoded r.URL.Path,
+// except that an encoded slash stays "%2F" so it remains part of its segment.
+//
+// Middleware that decides by path (authorization rules, prefix checks,
+// skippers) should compare against this rather than r.URL.Path. Otherwise
+// GET /admin%2Fx is "/admin/x" to the middleware but a single segment
+// "admin%2Fx" to the router, and the two disagree about which route runs.
+func RoutingPath(r *http.Request) string {
+	p, _ := routingPath(r.URL)
+
+	return p
+}
+
+// routingPath is the path a request is matched on. Normally that is the
+// decoded r.URL.Path. When the client escaped a slash ("%2F") the decoded
+// path cannot tell it from a separator, so matching uses a path where every
+// escape except "%2F" is decoded: real separators are then the only '/', and
+// a {name} param captures "a%2Fb" as the single segment "a/b", as
+// net/http.ServeMux does. Static segments match however the client chose to
+// encode them, a literal '%' included.
+//
+// The second result is the escaped path to take captures from, or "" when
+// the decoded path is matched as is. Its separators sit at the same segment
+// indexes as in the matched path, so a capture is read from it by index and
+// decoded on its own; reading captures from the matched path instead could
+// not tell a "%2F" the client sent from one spelled "%252F".
+//
+// Only a path carrying an encoded slash pays for this; RawPath is empty for
+// the common request whose path has no escapes Go would write differently.
+func routingPath(u *url.URL) (string, string) {
+	if u.RawPath == "" || !hasEscapedSlash(u.RawPath) {
+		return u.Path, ""
+	}
+
+	// A RawPath that is not an encoding of Path was not what net/http
+	// parsed; match on the decoded path as before.
+	if decoded, err := url.PathUnescape(u.RawPath); err != nil || decoded != u.Path {
+		return u.Path, ""
+	}
+
+	return keepSlashEscapes(u.RawPath), u.RawPath
+}
+
+func hasEscapedSlash(s string) bool {
+	for i := 0; i+2 < len(s); i++ {
+		if s[i] == '%' && s[i+1] == '2' && (s[i+2] == 'F' || s[i+2] == 'f') {
+			return true
+		}
+	}
+
+	return false
+}
+
+// keepSlashEscapes decodes every escape in a valid escaped path except %2F,
+// which it writes in upper case.
+func keepSlashEscapes(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '%' || i+2 >= len(raw) {
+			b.WriteByte(raw[i])
+
+			continue
+		}
+
+		c := unhex(raw[i+1])<<4 | unhex(raw[i+2])
+		if c == '/' {
+			b.WriteByte('%')
+			b.WriteByte(upperHex[c>>4])
+			b.WriteByte(upperHex[c&15])
+		} else {
+			b.WriteByte(c)
+		}
+
+		i += 2
+	}
+
+	return b.String()
+}
+
+const upperHex = "0123456789ABCDEF"
+
+func unhex(c byte) byte {
+	switch {
+	case '0' <= c && c <= '9':
+		return c - '0'
+	case 'a' <= c && c <= 'f':
+		return c - 'a' + 10
+	case 'A' <= c && c <= 'F':
+		return c - 'A' + 10
+	}
+
+	return 0
+}
+
+// segmentOffset returns the byte offset where segment index of urlPath
+// starts, counting from the segment after the leading '/'.
+func segmentOffset(urlPath string, index int) int {
+	pos := 0
+	if len(urlPath) > 0 && urlPath[0] == '/' {
+		pos = 1
+	}
+
+	for ; index > 0; index-- {
+		i := strings.IndexByte(urlPath[pos:], '/')
+		if i < 0 {
+			return len(urlPath)
+		}
+
+		pos += i + 1
+	}
+
+	return pos
+}
+
+// unescapeCapture decodes a capture taken from the escaped path. The raw
+// value is kept should it ever not decode.
+func unescapeCapture(s string) string {
+	if strings.IndexByte(s, '%') < 0 {
+		return s
+	}
+
+	v, err := url.PathUnescape(s)
+	if err != nil {
+		return s
+	}
+
+	return v
 }

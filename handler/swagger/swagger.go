@@ -114,7 +114,7 @@ func Handler(opts ...Option) func(w http.ResponseWriter, r *http.Request) {
 
 		switch name {
 		case "":
-			http.Redirect(w, r, r.URL.Path+"index.html", http.StatusMovedPermanently)
+			http.Redirect(w, r, r.URL.EscapedPath()+"index.html", http.StatusMovedPermanently)
 		case "index.html":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_ = indexTemplate.Execute(w, config)

@@ -27,6 +27,7 @@ import (
 	"github.com/rakunlabs/ada/middleware/auth/cookie"
 	"github.com/rakunlabs/ada/middleware/auth/identity"
 	"github.com/rakunlabs/ada/middleware/auth/internal/bodylimit"
+	"github.com/rakunlabs/ada/middleware/auth/internal/reqpath"
 	"github.com/rakunlabs/ada/middleware/auth/proxy"
 	"github.com/rakunlabs/ada/middleware/auth/strategy"
 )
@@ -403,7 +404,7 @@ func (s *Strategy) Login(w http.ResponseWriter, r *http.Request) (*identity.Iden
 		}
 		callback, _ := s.callbackURL(r)
 		callbackURL, _ := url.Parse(callback)
-		onCallback := callbackURL != nil && callbackURL.Path == r.URL.Path
+		onCallback := callbackURL != nil && callbackURL.Path == reqpath.Of(r)
 		if err != nil || ambiguous || s.flowCookieCount(r) > 1 || onCallback || q.Has("code") || q.Has("error") || q.Has("state") || q.Has("error_description") {
 			return s.handleCallback(w, r)
 		}

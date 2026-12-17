@@ -375,7 +375,9 @@ func (s *Session) writeUnavailable(w http.ResponseWriter) {
 }
 
 func appendRedirectPath(loginPath string, r *http.Request) string {
-	rp := r.URL.Path
+	// The escaped form, so the user comes back to the URL they asked for:
+	// /users/a%2Fb rather than /users/a/b, which is a different route.
+	rp := r.URL.EscapedPath()
 	if r.URL.RawQuery != "" {
 		rp = rp + "?" + r.URL.RawQuery
 	}

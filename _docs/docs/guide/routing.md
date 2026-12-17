@@ -167,7 +167,8 @@ then `/`", exactly like `"/a/*/x"` is "one segment, then `/x`".
 ## Path Handling And Captured Values {#path-handling}
 
 ::: danger Captured values are attacker-controlled
-Ada matches on the **decoded** `r.URL.Path` exactly as received. It does **not**
+Ada matches on the **decoded** `r.URL.Path` exactly as received (an encoded
+slash excepted, see below). It does **not**
 run `path.Clean` and it does **not** redirect, unlike `net/http.ServeMux`.
 Every value returned by `r.PathValue` — and greedy captures especially — is raw
 attacker input. **Validate or clean it before using it as a filesystem path, a
@@ -182,8 +183,8 @@ byte-identical paths. The cost is that normalisation is your responsibility.
 ### Traversal segments reach your handler
 
 `.` and `..` are ordinary path characters to the router. They are not resolved,
-not rejected, and — because `r.URL.Path` is already percent-decoded — an encoded
-`..%2f` is indistinguishable from a literal `../` by the time matching happens:
+not rejected, and a greedy capture is percent-decoded, so an encoded `..%2f` is
+indistinguishable from a literal `../` once it reaches the handler:
 
 ```go
 server.GET("/static/{path...}", func(w http.ResponseWriter, r *http.Request) {
@@ -218,22 +219,36 @@ to serve: they enforce the boundary in the kernel/VFS layer instead of relying o
 string hygiene. Ada's own [`handler/folder`](./handler/folder) already does
 this — reach for it before hand-rolling a file server.
 
-### `%2F` cannot be captured by a `{name}` param
+### `%2F` stays inside its segment
 
-Because matching runs on the decoded path, a percent-encoded slash becomes a
-real separator before the router sees it. A single-segment param can therefore
-**never** contain a `/`, encoded or not:
+A percent-encoded slash is part of the segment it was sent in, as in
+`net/http.ServeMux`. A `{name}` param captures it, decoded, so identifiers that
+may contain `/` (Kafka consumer groups, schema subjects, object keys) work as
+path segments when the client escapes them:
 
 ```go
 server.GET("/users/{id}", getUser)
+server.GET("/users/{id}/posts", getPosts)
 
-// GET /users/a%2Fb  → decoded to /users/a/b → 404, not id == "a/b"
+// GET /users/a%2Fb        → id == "a/b"
+// GET /users/a%2Fb/posts  → getPosts, id == "a/b"
+// GET /users/a/b          → 404: a real slash is a separator
 ```
 
-If an identifier can legitimately contain `/`, do not put it in a path segment.
-Use a query parameter, a request body, or an encoding without `/` (base64url,
-hex) instead. The same applies to `%2E%2E`, which decodes to `..` and is matched
-as such.
+Clients must escape the slash, for example with `encodeURIComponent` or
+`url.PathEscape`. Every other escape is decoded before matching, so static
+segments match however they were encoded, and a greedy capture comes out as
+`r.URL.Path` has it: `GET /static/a%2Fb/c` gives `p == "a/b/c"`. An encoded
+`%2E%2E` decodes to `..` and is matched as such.
+
+::: warning Middleware that decides by path
+`r.URL.Path` is fully decoded, so for `GET /users/a%2Fb` it reads
+`/users/a/b` while the router runs `/users/{id}`. A middleware that allows or
+denies by path must compare against **`ada.RoutingPath(r)`** instead, the path
+exactly as the router matched it (`/users/a%2Fb`). Otherwise a rule such as
+"`/api/public/**` is public" lets `GET /api/public%2Fx` through to the
+non-public route `/api/{name}`. Ada's own `authz` rules already do this.
+:::
 
 Note also that empty segments are preserved: `/users//a` is not folded to
 `/users/a` and will 404 against `/users/{id}`.

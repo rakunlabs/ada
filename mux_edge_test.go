@@ -13,31 +13,97 @@ import (
 // greedy-fallback bindings after a rewind. Each one failed silently in some
 // router at some point — ada's or someone else's.
 
-// TestDecodedPathMatching locks the documented rule that Mux matches on the
-// DECODED r.URL.Path: %2F becomes a real separator before matching, encoded
-// traversal reaches greedy captures verbatim, and %7B/%7D turn into literal
-// braces that are plain path bytes, not route syntax.
+// TestDecodedPathMatching locks the rules for escaped paths: Mux matches on
+// the decoded r.URL.Path, except that an encoded slash stays part of its
+// segment (as in net/http.ServeMux); encoded traversal reaches greedy
+// captures verbatim; and %7B/%7D turn into literal braces that are plain path
+// bytes, not route syntax.
 func TestDecodedPathMatching(t *testing.T) {
-	t.Run("percent-2F is a separator", func(t *testing.T) {
+	t.Run("percent-2F stays inside its segment", func(t *testing.T) {
 		mux := NewMux()
 		mux.GET("/users/{id}", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(r.PathValue("id")))
 		})
+		mux.GET("/users/{id}/posts", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("posts of " + r.PathValue("id")))
+		})
 		mux.GET("/pair/{a}/{b}", func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(r.PathValue("a") + "+" + r.PathValue("b")))
 		})
+		mux.GET("/files/{p...}", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(r.PathValue("p")))
+		})
+		mux.GET("/café/{id}", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("café " + r.PathValue("id")))
+		})
+		mux.GET("/100%/{id}", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("100% " + r.PathValue("id")))
+		})
+		mux.GET("/g/{a}/{p...}", func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(r.PathValue("a") + "|" + r.PathValue("p")))
+		})
 
-		// One param cannot swallow an encoded slash: the request becomes
-		// two segments and /users/{id} no longer matches.
-		if code, _ := statusOf(t, mux, http.MethodGet, "/users/a%2Fb"); code != http.StatusNotFound {
-			t.Errorf("/users/a%%2Fb = %d, want 404", code)
+		for _, tc := range []struct {
+			target string
+			code   int
+			want   string
+		}{
+			// One param captures an encoded slash as part of its value.
+			{"/users/a%2Fb", http.StatusOK, "a/b"},
+			{"/users/a%2fb", http.StatusOK, "a/b"},
+			{"/users/team%2Fa/posts", http.StatusOK, "posts of team/a"},
+			// Other escapes in the same segment are decoded once, and an
+			// escaped percent before 2F is not mistaken for a slash.
+			{"/users/a%2Fb%20c", http.StatusOK, "a/b c"},
+			{"/users/a%252Fb%2Fc", http.StatusOK, "a%2Fb/c"},
+			// So it is one segment, not two: the two-param route is not it.
+			{"/pair/a%2Fb", http.StatusNotFound, ""},
+			{"/pair/a%2Fb/c", http.StatusOK, "a/b+c"},
+			// A real slash is still a separator.
+			{"/users/a/b", http.StatusNotFound, ""},
+			// Greedy captures come out as r.URL.Path has them.
+			{"/files/a%2Fb/c", http.StatusOK, "a/b/c"},
+			// Static segments still match however they are escaped.
+			{"/caf%C3%A9/x%2Fy", http.StatusOK, "café x/y"},
+			// A literal '%' in a static segment matches with or without an
+			// encoded slash elsewhere in the path.
+			{"/100%25/a", http.StatusOK, "100% a"},
+			{"/100%25/a%2Fb", http.StatusOK, "100% a/b"},
+			// A greedy after decoded escapes in earlier segments starts at
+			// the right segment of the escaped path.
+			{"/g/%C3%A9%2F/%25%2F/x", http.StatusOK, "é/|%//x"},
+		} {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+			if rec.Code != tc.code || tc.code == http.StatusOK && rec.Body.String() != tc.want {
+				t.Errorf("%s = %d %q, want %d %q", tc.target, rec.Code, rec.Body.String(), tc.code, tc.want)
+			}
 		}
+	})
 
-		// The same request DOES match a two-param route, one segment each.
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/pair/a%2Fb", nil))
-		if rec.Code != http.StatusOK || rec.Body.String() != "a+b" {
-			t.Errorf("/pair/a%%2Fb = %d %q, want 200 %q", rec.Code, rec.Body.String(), "a+b")
+	t.Run("RoutingPath", func(t *testing.T) {
+		for _, tc := range []struct{ target, want string }{
+			{"/users/a", "/users/a"},
+			{"/users/a%2Fb", "/users/a%2Fb"},
+			{"/users/a%2fb", "/users/a%2Fb"},
+			{"/caf%C3%A9/x%2Fy", "/café/x%2Fy"},
+			{"/100%25/a%2Fb", "/100%/a%2Fb"},
+			{"/x/%252F", "/x/%2F"},
+			{"/caf%C3%A9", "/café"},
+		} {
+			if got := RoutingPath(httptest.NewRequest(http.MethodGet, tc.target, nil)); got != tc.want {
+				t.Errorf("RoutingPath(%s) = %q, want %q", tc.target, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("percent-2F in a static route segment", func(t *testing.T) {
+		mux := NewMux()
+		mux.GET("/a/b", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("static")) })
+
+		// "a%2Fb" is one segment named "a/b", not the two segments a and b.
+		if code, _ := statusOf(t, mux, http.MethodGet, "/a%2Fb"); code != http.StatusNotFound {
+			t.Errorf("/a%%2Fb = %d, want 404", code)
 		}
 	})
 
